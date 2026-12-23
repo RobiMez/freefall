@@ -835,11 +835,14 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
-        // Before the consent (a brain left from the first look), never connect:
-        // connect() would ask for the disclosure, and accepting it would start
-        // a capturing session before the permissions page. Stop the brain; the
-        // first connect after the consent starts it with the chosen model.
-        if !disclosureAccepted && !firstLook {
+        // Before the first consent (a brain left from the first look), never
+        // connect: connect() would ask for the disclosure, and accepting it
+        // would start a capturing session before the permissions page. Stop the
+        // brain; the first connect after the consent starts it with the chosen
+        // model. Someone who consented before and now picks a new company goes
+        // on below: connect() asks with that company named and starts nothing
+        // until they accept (public #2050).
+        if consent.accepted == nil && !firstLook {
             if brainIsRunning() { stopOwnBrain() }
             return
         }
