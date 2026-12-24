@@ -18,8 +18,9 @@ struct ProviderSwitchConsentTests {
     }
 
     /// An install that accepted the disclosure for a model on this Mac, with
-    /// its own brain running. No real brain starts or stops.
-    func localUser() -> (AppState, Calls) {
+    /// its own brain running. No real brain starts or stops: `realStop` keeps
+    /// the app's own stop, which finds no brain process here.
+    func localUser(realStop: Bool = false) -> (AppState, Calls) {
         let s = onboardingState()
         let calls = Calls()
         s.autoStartBrain = true
@@ -29,10 +30,12 @@ struct ProviderSwitchConsentTests {
         s.consent = Disclosure.Consent(accepted: [])  // agreed that nothing leaves the Mac
         #expect(s.disclosureAccepted)
         s.brainIsRunning = { calls.running }
-        s.stopOwnBrain = { done in
-            calls.stops += 1
-            calls.running = false
-            done()
+        if !realStop {
+            s.stopOwnBrain = { done in
+                calls.stops += 1
+                calls.running = false
+                done()
+            }
         }
         s.showDisclosure = { calls.disclosures += 1 }
         s.ensureBrain = { [unowned s] _, _ in calls.specs.append(s.brainProviderSpec) }  // never answers
@@ -58,6 +61,14 @@ struct ProviderSwitchConsentTests {
         #expect(s.disclosureNewLine == "New since you last agreed: Anthropic.")
         #expect(s.session == nil && s.status == .off, "the old session is closed")
         #expect(calls.specs.isEmpty, "no brain for Anthropic before the user accepts it")
+    }
+
+    /// The app's own stop works off the main thread, then goes on to the question.
+    @Test func theRealStopGoesOnToTheQuestion() async throws {
+        let (s, calls) = localUser(realStop: true)
+        pick("Anthropic", s)
+        for _ in 0..<400 where calls.disclosures == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+        #expect(calls.disclosures == 1 && s.needsDisclosure && calls.specs.isEmpty)
     }
 
     @Test func acceptingStartsTheBrainWithTheNewModelOnce() {
