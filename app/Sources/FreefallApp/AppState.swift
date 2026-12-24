@@ -672,11 +672,12 @@ final class AppState: ObservableObject {
         tasks = persistsHistory ? HistoryStore.load() : []
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
-        // Live on, or a new company, asks again.
+        // Live on, or a new company, asks again. That screen never named a
+        // brain on another computer, so that one is asked about.
         // No stored scope: accepted before the disclosure named covered-window text (scope 1).
         consent = Disclosure.Consent.load(stored: d.stringArray(forKey: "disclosureRecipients"),
                                           legacyAccepted: d.bool(forKey: "disclosureAccepted"),
-                                          legacyRecipients: { self.recipients(includeLive: false) },
+                                          legacyRecipients: { self.recipients(includeLive: false).filter { $0 != self.remoteBrain } },
                                           scope: d.object(forKey: "disclosureScope") as? Int)
         if d.object(forKey: "disclosureAccepted") != nil {
             d.set(consent.stored, forKey: "disclosureRecipients")
@@ -721,14 +722,27 @@ final class AppState: ObservableObject {
     @Published var brainReportsScreenSpecs: [String] = []
     /// The connected brain's speech-to-text, when it leaves the Mac.
     @Published var brainReportsSpeech: String?
-    /// The connected brain runs on this Mac and says no frame or app text
-    /// leaves it (`session.created.screen_local`); nil before it says so.
+    /// The connected brain says no frame or app text leaves the computer it
+    /// runs on (`session.created.screen_local`); nil before it says so. That
+    /// is this Mac only when `remoteBrain` is nil.
     @Published var brainReportsScreenLocal: Bool?
 
     /// True only when the connected brain reported that the voice stays on
     /// this Mac: what the disclosure says, and what drops the Live model's
     /// company from the recipients. The setting alone never counts.
     var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) }
+
+    /// The brain in use: the open session's, else the one Settings > Brain
+    /// names, which the next connect goes to (nil while that one is refused:
+    /// nothing is sent there).
+    var brainAddress: URL? {
+        session?.config.brainURL ?? BrainLaunch.sessionURL(brainURL, allowedLANHost: allowedLANBrainHost)
+    }
+    /// The brain when it runs on another computer: it receives everything
+    /// first, and what it calls local stays on that computer, not here.
+    var remoteBrain: String? { Disclosure.brainRecipient(brainAddress) }
+    /// What the disclosure may say about the voice.
+    var voiceStaysOnThisMac: Bool { voiceStaysLocal && remoteBrain == nil }
 
     /// "Voice stays on this Mac" turned on or off: Live streams the microphone
     /// to its model, so turning it on ends Live; then restart our brain.
@@ -742,14 +756,16 @@ final class AppState: ObservableObject {
 
     /// Who receives data: the model's company, the Live model's (only while
     /// Live is on), OpenAI when its key is saved (speech-to-text and the
-    /// safety check), and whoever the connected brain reported it uses.
+    /// safety check), whoever the connected brain reported it uses, and the
+    /// brain itself when it runs on another computer.
     func recipients(includeLive: Bool) -> [String] {
         Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
                               brainSpecs: brainReportsSpecs,
                               baseURL: { self.brainBaseURL(vendor: $0) },
-                              screenSpecs: brainReportsScreenSpecs, screenLocal: brainReportsScreenLocal)
+                              screenSpecs: brainReportsScreenSpecs, screenLocal: brainReportsScreenLocal,
+                              brainURL: brainAddress)
     }
 
     /// The indicator names the voice alone (`Disclosure.onlyVoiceLeaves`).
@@ -786,13 +802,15 @@ final class AppState: ObservableObject {
         Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
 
-    /// Who receives per-app notes (the planner only), named like the disclosure.
+    /// Who receives per-app notes (the planner, through the brain), named like the disclosure.
     var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
+        let names = [Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL), remoteBrain]
+            .compactMap { $0 }
+        return names.isEmpty ? nil : Disclosure.list(names)
     }
 
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysOnThisMac, memoryOn: companion.memoryEnabled)
     }
 
     var disclosureModelLine: String {
@@ -809,7 +827,7 @@ final class AppState: ObservableObject {
     /// The streaming indicator line, while connected.
     var sendingText: String {
         Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal, voiceOnly: onlyVoiceLeaves)
+                             active: menuBarActivity.isActive, voiceLocal: voiceStaysOnThisMac, voiceOnly: onlyVoiceLeaves)
     }
 
     /// Apps Private mode can share: running apps with a Dock icon, not Freefall.
@@ -1298,10 +1316,10 @@ final class AppState: ObservableObject {
             self.brainReportsSpecs = [created.provider, created.decider, stt].compactMap { $0 }
             self.brainReportsScreenSpecs = [created.provider, created.decider].compactMap { $0 }
             self.brainReportsSpeech = stt
-            // The brain speaks of its own computer. Only one on this Mac can
-            // say that the screen stays here: a remote one receives the frames.
-            let brainIsHere = BrainLaunch.localEndpoint(s.config.brainURL.absoluteString) != nil
-            self.brainReportsScreenLocal = brainIsHere ? created.screen_local : false
+            // The brain speaks of its own computer. When that is not this Mac
+            // the brain itself is a recipient (`remoteBrain`), so its word only
+            // says whether the screen goes on from there.
+            self.brainReportsScreenLocal = created.screen_local
             // The brain sends screen, text or audio to a company the user
             // has not accepted (a hand-started brain with a key in its shell,
             // or a safety checker set outside the config file the app reads):
