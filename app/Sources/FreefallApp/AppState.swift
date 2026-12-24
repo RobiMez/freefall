@@ -570,8 +570,8 @@ final class AppState: ObservableObject {
     @Published var brainReportsSpecs: [String] = []
     /// The connected brain's speech-to-text, when it leaves the Mac.
     @Published var brainReportsSpeech: String?
-    /// The connected brain says no frame or app text leaves this Mac
-    /// (`session.created.screen_local`); nil before it says so.
+    /// The connected brain runs on this Mac and says no frame or app text
+    /// leaves it (`session.created.screen_local`); nil before it says so.
     @Published var brainReportsScreenLocal: Bool?
 
     /// True only when the connected brain reported that the voice stays on
@@ -980,7 +980,10 @@ final class AppState: ObservableObject {
                 ? nil : created.stt ?? (reportsJobs ? Disclosure.unknownSpeechSpec : nil)
             self.brainReportsSpecs = [created.provider, created.decider, stt].compactMap { $0 }
             self.brainReportsSpeech = stt
-            self.brainReportsScreenLocal = created.screen_local
+            // The brain speaks of its own computer. Only one on this Mac can
+            // say that the screen stays here: a remote one receives the frames.
+            let brainIsHere = BrainLaunch.localEndpoint(s.config.brainURL.absoluteString) != nil
+            self.brainReportsScreenLocal = brainIsHere ? created.screen_local : false
             // The brain sends screen, text or audio to a company the user
             // has not accepted (a hand-started brain with a key in its shell,
             // or a safety checker set outside the config file the app reads):

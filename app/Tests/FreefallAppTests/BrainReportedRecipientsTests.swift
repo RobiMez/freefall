@@ -79,13 +79,15 @@ struct BrainReportedRecipientsTests {
     /// Public #2045: the menu bar and its tooltip tell a cloud planner from
     /// cloud speech-to-text alone, only on the brain's word.
     @Test func cloudSpeechToTextAloneReadsAsVoice() {
-        func voice(screenLocal: Bool?, decider: String = "local") -> AppState {
+        func voice(screenLocal: Bool?, decider: String = "local", brain: String = Freefall.defaultBrainURL) -> AppState {
             let state = onboardingState()
             state.provider = "Local"
             state.model = "qwen2.5vl:7b"
             state.voiceOn = false
             state.consent = Disclosure.Consent(accepted: ["OpenAI"])
-            let s = ClientSession(config: SessionConfig())
+            var config = SessionConfig()
+            config.brainURL = URL(string: brain)!
+            let s = ClientSession(config: config)
             state.session = s
             state.wire(s)
             var created = SessionCreated(session: "s-voice", provider: "ollama:qwen2.5vl:7b", decider: decider,
@@ -107,6 +109,11 @@ struct BrainReportedRecipientsTests {
         // The same names with the safety check in the cloud, and an older brain.
         #expect(voice(screenLocal: false, decider: "openai:gpt-6-luna").menuBarTitle == "Screen → OpenAI")
         #expect(voice(screenLocal: nil).sendingText == "Sending your screen, voice and app text to OpenAI")
+
+        // A brain on another computer receives the frames, whatever it keeps there.
+        let remote = voice(screenLocal: true, brain: "wss://gpu-box.lan:8765/v1/session")
+        #expect(remote.menuBarTitle == "Screen → OpenAI")
+        #expect(!remote.sendingText.contains("stay on this Mac"))
     }
 
     @Test func anOlderBrainWithoutSpeechToTextNamesItAsUnknown() {
