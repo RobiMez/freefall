@@ -12,6 +12,7 @@ import Testing
 struct ProviderSwitchConsentTests {
     final class Calls {
         var disclosures = 0
+        var stops = 0
         var specs: [String] = []
         var running = true
     }
@@ -28,6 +29,11 @@ struct ProviderSwitchConsentTests {
         s.consent = Disclosure.Consent(accepted: [])  // agreed that nothing leaves the Mac
         #expect(s.disclosureAccepted)
         s.brainIsRunning = { calls.running }
+        s.stopOwnBrain = { done in
+            calls.stops += 1
+            calls.running = false
+            done()
+        }
         s.showDisclosure = { calls.disclosures += 1 }
         s.ensureBrain = { [unowned s] _, _ in calls.specs.append(s.brainProviderSpec) }  // never answers
         return (s, calls)
@@ -40,17 +46,12 @@ struct ProviderSwitchConsentTests {
         s.brainSettingsChanged()
     }
 
-    /// The restart stops the brain off the main thread, then connects.
-    func settle(until done: () -> Bool) async throws {
-        for _ in 0..<400 where !done() { try await Task.sleep(nanoseconds: 5_000_000) }
-    }
-
-    @Test func aNewCompanyIsAskedForAtOnceAndNothingStartsBeforeTheAnswer() async throws {
+    @Test func aNewCompanyIsAskedForAtOnceAndNothingStartsBeforeTheAnswer() {
         let (s, calls) = localUser()
         s.session = ClientSession(config: SessionConfig())
         s.status = .connected
         pick("Anthropic", s)
-        try await settle { calls.disclosures > 0 }
+        #expect(calls.stops == 1, "the old brain is stopped")
         #expect(calls.disclosures == 1)
         #expect(s.needsDisclosure)
         #expect(s.disclosureText.contains("Anthropic"))
@@ -59,11 +60,9 @@ struct ProviderSwitchConsentTests {
         #expect(calls.specs.isEmpty, "no brain for Anthropic before the user accepts it")
     }
 
-    @Test func acceptingStartsTheBrainWithTheNewModelOnce() async throws {
+    @Test func acceptingStartsTheBrainWithTheNewModelOnce() {
         let (s, calls) = localUser()
         pick("Anthropic", s)
-        try await settle { calls.disclosures > 0 }
-        calls.running = false
         s.acceptDisclosure()
         #expect(s.disclosureAccepted && !s.needsDisclosure)
         #expect(calls.specs == [s.providerSpec])
@@ -73,25 +72,72 @@ struct ProviderSwitchConsentTests {
 
     /// The window was closed with no answer: the key saved next neither
     /// starts a brain nor asks over and over. The next request asks again.
-    @Test func noAnswerLeavesTheBrainStopped() async throws {
+    @Test func noAnswerLeavesTheBrainStopped() {
         let (s, calls) = localUser()
         pick("Anthropic", s)
-        try await settle { calls.disclosures > 0 }
-        calls.running = false
         s.keySaved(account: "ANTHROPIC_API_KEY")
-        try await Task.sleep(nanoseconds: 50_000_000)
         #expect(calls.specs.isEmpty && calls.disclosures == 1)
-        s.connect()
+        #expect(s.offersRetry, "Settings has a way back to the question")
+        s.connect()  // Retry, or the next request
         #expect(calls.specs.isEmpty && calls.disclosures == 2)
+        s.acceptDisclosure()
+        #expect(calls.specs == [s.providerSpec] && !s.offersRetry)
     }
 
     /// A company already accepted needs no new answer: the brain restarts.
-    @Test func anAcceptedCompanyRestartsWithoutAsking() async throws {
+    @Test func anAcceptedCompanyRestartsWithoutAsking() {
         let (s, calls) = localUser()
         s.consent = Disclosure.Consent(accepted: ["Anthropic"])
         pick("Anthropic", s)
-        try await settle { !calls.specs.isEmpty }
+        #expect(calls.stops == 1)
         #expect(calls.specs == [s.providerSpec])
         #expect(calls.disclosures == 0 && !s.needsDisclosure)
+    }
+
+    /// Not accepting and going back to the old model starts it again, without
+    /// another question.
+    @Test func goingBackToAnAcceptedModelStartsItAgain() {
+        let (s, calls) = localUser()
+        pick("Anthropic", s)
+        #expect(calls.disclosures == 1 && calls.specs.isEmpty)
+        pick("Local", s)
+        #expect(calls.specs == [s.providerSpec])
+        #expect(s.providerSpec.hasPrefix("ollama:"))
+        #expect(calls.disclosures == 1 && !s.needsDisclosure)
+    }
+
+    /// Not accepting one company and picking another asks about that one,
+    /// once: saving its key does not ask again.
+    @Test func anotherNewCompanyIsAskedForToo() {
+        let (s, calls) = localUser()
+        pick("Anthropic", s)
+        pick("Gemini", s)
+        #expect(calls.disclosures == 2 && s.needsDisclosure)
+        #expect(s.disclosureNewLine == "New since you last agreed: Google.")
+        s.keySaved(account: "GEMINI_API_KEY")
+        #expect(calls.disclosures == 2 && calls.specs.isEmpty)
+        s.acceptDisclosure()
+        #expect(calls.specs == [s.providerSpec] && s.providerSpec.hasPrefix("gemini:"))
+    }
+
+    /// Live ends with the session, whoever started the brain: the mic never
+    /// stays open while the disclosure waits for an answer. A brain the user
+    /// started is not stopped, but its session closes and the app asks.
+    @Test(arguments: [true, false]) func liveEndsWhileTheDisclosureWaits(ownBrain: Bool) {
+        let (s, calls) = localUser()
+        s.autoStartBrain = ownBrain
+        calls.running = ownBrain
+        s.consent = Disclosure.Consent(accepted: Set(s.recipients(includeLive: true)))
+        s.session = ClientSession(config: SessionConfig())
+        s.status = .connected
+        s.live = true
+        s.overlay.model.set(state: .listening)
+        // OpenAI is Live's company here, so the new one is Anthropic.
+        pick("Anthropic", s)
+        #expect(calls.disclosures == 1 && s.disclosureNewLine == "New since you last agreed: Anthropic.")
+        #expect(calls.stops == (ownBrain ? 1 : 0))
+        #expect(s.session == nil && s.status == .off)
+        #expect(!s.live && s.liveDetail == nil && s.overlay.model.state != .listening)
+        #expect(calls.specs.isEmpty)
     }
 }
