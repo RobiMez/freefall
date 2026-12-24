@@ -101,6 +101,12 @@ struct BrainReportedRecipientsTests {
         #expect(state.status == .connected)
         #expect(state.menuBarTitle == "Voice → OpenAI")
         #expect(state.sendingText == "Sending your voice to OpenAI; your screen and app text stay on this Mac")
+        // Live with an OpenAI model streams the screen to the same company.
+        state.liveProvider = "openai-realtime:gpt-realtime"
+        state.live = true
+        #expect(state.menuBarTitle == "Screen → OpenAI")
+        state.live = false
+        #expect(state.menuBarTitle == "Voice → OpenAI")
         // Replies read by the cloud voice send their text to OpenAI too.
         state.voiceOn = true
         state.voiceEngine = .openai

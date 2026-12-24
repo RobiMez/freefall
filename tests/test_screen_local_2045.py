@@ -45,6 +45,20 @@ def cfg(**kw) -> Config:
         ({"allowed_providers": ["openrouter"]}, False),  # an MCP caller may pick it
         ({"allowed_deciders": ["*"]}, False),
         ({"base_urls": {"ollama": "http://gpu-box.lan:11434/v1"}}, False),
+        # Ollama's cloud models: the server here sends the frames on.
+        ({"provider": "ollama:gemma4:cloud"}, False),
+        ({"provider": "ollama:qwen3-vl:235b-cloud"}, False),
+        ({"provider": "ollama:Qwen3-VL:235B-Cloud"}, False),
+        ({"decider": "structured:ollama:gemma4:cloud"}, False),
+        ({"allowed_providers": ["ollama:gemma4:cloud"]}, False),
+        (
+            {
+                "provider": "openai-compatible:gemma4:cloud",
+                "base_urls": {"openai-compatible": "http://127.0.0.1:11434/v1"},
+            },
+            False,
+        ),
+        ({"provider": "ollama:cloud-vl:7b"}, True),  # only the tag's end says so
         ({"pointer": "dexter:wss://pointer.example.com/ws"}, False),
         ({"pointer": "dexter"}, False),  # no address set: unclear
         ({"pointer": "someone-new"}, False),
