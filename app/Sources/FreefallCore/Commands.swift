@@ -83,6 +83,15 @@ public enum Command: Equatable, Sendable {
         }
     }
 
+    /// The line itself presses, holds or lets go of Esc.
+    public var usesEscape: Bool {
+        switch self {
+        case .press(let keys): return keys.contains("escape")
+        case .hold(let key), .release(let key): return key == "escape"
+        default: return false
+        }
+    }
+
     /// Point and ink lines: drawn on the overlay, nothing else.
     public var isShow: Bool {
         switch self {

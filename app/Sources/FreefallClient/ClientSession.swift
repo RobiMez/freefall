@@ -151,6 +151,12 @@ public final class ClientSession {
     }
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
+    /// Hears Esc in the tap's place while Secure Input is on.
+    var secureEscape: SecureInputEscape?
+    /// The brain's label says a task runs, or waits for the user's answer.
+    private var taskRuns = false
+    /// Until when an Esc may be Freefall's own (a planned `press escape`).
+    private var ownEscapeUntil = 0.0
     /// Replaced in tests, so no real input tap is needed.
     var makeTap: (SessionClock) -> UserInputTap = { UserInputTap(clock: $0) }
     /// Drive's ask for post-event and Input Monitoring access (prompts at
@@ -496,6 +502,7 @@ public final class ClientSession {
                 events.log("input tap unavailable; user takeover detection is off")
             }
             tap = t
+            if t.error == nil { hearEscape(for: t) }
         } else {
             events.log("input tap off for this session")
         }
@@ -533,6 +540,7 @@ public final class ClientSession {
         // back as they were: here, not on a capture restart inside the session.
         if capturer != nil { SecureFieldMask.restoreManualAccessibility() }
         tap?.stop()
+        secureEscape?.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
         connection.close()
@@ -1900,6 +1908,8 @@ public final class ClientSession {
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
+                taskRuns = planning || l.label == "Waiting for you"
+                secureEscape?.refresh()
                 if l.label == "Paused" || l.label == "Listening" {
                     takeoverPending = false
                     halt(nack: nil)
@@ -2248,6 +2258,8 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "bad_command: \(reason)", via: "none"))
             return
         }
+        if command.usesEscape { ownEscapeUntil = .infinity }
+        secureEscape?.refresh()
         // Drive with no shared app: Freefall in front would take this line's
         // keys or clicks. Give the keyboard back to the user's app first.
         if let back = freefallInFront(command, backend: backend) {
@@ -2623,6 +2635,7 @@ public final class ClientSession {
         inFlight = nil
         waitingOn = nil
         busy = !queue.isEmpty
+        ownEscapeEnded()
         lastRanCmd = cmd.cmd_id
         lastFinishedAt = clock.now()
         releasePillPark()  // the command it moved for ended
@@ -2642,6 +2655,33 @@ public final class ClientSession {
     }
 
     // MARK: - Stop paths
+
+    /// Esc twice must also stop a task while Secure Input hides the user's
+    /// keys from `tap`: the hot key's presses go through the same rule.
+    func hearEscape(for tap: UserInputTap) {
+        let e = SecureInputEscape(
+            active: { [weak self, weak tap] in
+                guard let self, let tap, !self.stopped else { return false }
+                // In Drive the first Esc already pauses the task: keep
+                // listening for the second.
+                let again = tap.lastEscape.map { self.clock.now() - $0.time <= tap.arbiter.killSwitch.window } ?? false
+                return self.taskRuns || self.busy || again
+            },
+            allowed: { [weak self] in self.map { $0.clock.now() >= $0.ownEscapeUntil } ?? false },
+            pressed: { [weak self, weak tap] in
+                guard let self else { return }
+                tap?.handle(ObservedInput(kind: .keyDown, keyCode: Keys.escapeKeyCode, time: self.clock.now()), byHotKey: true)
+            })
+        e.onRefused = { [weak self] in
+            self?.events.log("Secure Input is on and macOS refused the Esc hot key: Esc twice cannot be heard, use Stop")
+        }
+        secureEscape = e
+    }
+
+    /// The line that pressed Esc ended; macOS may still be delivering it.
+    private func ownEscapeEnded() {
+        if ownEscapeUntil == .infinity { ownEscapeUntil = clock.now() + 0.15 }
+    }
 
     func userInput(_ d: InputArbiter.Decision) {
         switch d {
@@ -2679,6 +2719,7 @@ public final class ClientSession {
         inFlight = nil
         waitingOn = nil
         busy = false
+        ownEscapeEnded()
         // finish() is dropped once the generation changes: a pill parked for
         // the stopped command must not stay in its corner.
         releasePillPark()

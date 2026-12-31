@@ -77,10 +77,21 @@ public final class UserInputTap {
         didSet { arbiter.apply(tolerance) }
     }
 
-    /// Feed one event through the arbiter (also used by tests).
+    /// The last Esc of the user, and who heard it: this tap or the hot key.
+    private(set) var lastEscape: (time: Double, byHotKey: Bool)?
+    /// One press reaches the tap and the hot key within a few milliseconds.
+    static let samePress = 0.05
+
+    /// Feed one event through the arbiter (also used by tests). `byHotKey`: an
+    /// Esc heard by `SecureInputEscape`. As Secure Input turns on or off, both
+    /// can hear one press: it counts once, or a single Esc would stop everything.
     @discardableResult
-    public func handle(_ input: ObservedInput) -> InputArbiter.Decision {
-        if input.kind == .keyDown, input.keyCode == 53, !input.isOurs { onEscape?() }
+    public func handle(_ input: ObservedInput, byHotKey: Bool = false) -> InputArbiter.Decision {
+        if input.kind == .keyDown, input.keyCode == 53, !input.isOurs {
+            if let last = lastEscape, last.byHotKey != byHotKey, abs(input.time - last.time) < Self.samePress { return .ignore }
+            lastEscape = (input.time, byHotKey)
+            onEscape?()
+        }
         let d = arbiter.observe(input, agentBusy: agentBusy())
         if d != .ignore { onDecision?(d, input) }
         return d
